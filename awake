@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# awake [command [args...]]
+# Keeps Windows awake (system only; the screen still turns off and locks)
+# while the command runs. With no command, holds until Ctrl+C.
+# AWAKE_DEBUG=1 prints the Windows PID of the helper that holds the request.
+set -u
+
+here=$(dirname "$(readlink -f "$0")")
+encoded=$(iconv -f UTF-8 -t UTF-16LE "$here/awake-helper.ps1" | base64 -w0)
+
+# The helper runs in its own session so Ctrl+C in the terminal never reaches it.
+# It holds the request until its stdin reaches EOF, which happens as soon as
+# this script exits for any reason, because only this script holds the write end.
+coproc HELPER { exec setsid powershell.exe -NoProfile -NonInteractive -EncodedCommand "$encoded" 2>&1; }
+to_helper=${HELPER[1]} from_helper=${HELPER[0]}
+
+# Skip any PowerShell preamble until the helper reports ready or an error.
+status='' pid='' rest=''
+while read -r -t 30 status pid rest <&"$from_helper"; do
+  status=${status%$'\r'} pid=${pid%$'\r'}
+  [[ $status == ready || $status == error: ]] && break
+done
+if [[ $status != ready ]]; then
+  echo "awake: could not hold Windows awake: ${status:-no response} ${pid:-} ${rest:-}" >&2
+  exit 1
+fi
+[[ ${AWAKE_DEBUG:-} == 1 ]] && echo "awake: helper pid $pid" >&2
+
+# A trapped (not ignored) SIGINT lets this script outlive Ctrl+C and clean up,
+# while the command still gets the default Ctrl+C behaviour.
+trap : INT
+
+if (( $# )); then
+  "$@" {to_helper}>&- {from_helper}<&-
+  rc=$?
+else
+  echo "awake: holding Windows awake; Ctrl+C to stop" >&2
+  sleep infinity {to_helper}>&- {from_helper}<&-
+  rc=0
+fi
+
+exec {to_helper}>&-
+[[ -n ${HELPER_PID:-} ]] && wait "$HELPER_PID" 2>/dev/null
+exit "$rc"
