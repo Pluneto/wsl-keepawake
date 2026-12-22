@@ -1,5 +1,7 @@
 # KeepAwake tray icon. Right-click: keep the system awake until turned off or
 # for 1/2/4 hours, or Off. The screen still turns off and locks as usual.
+# Green = holding, grey = off, orange = the hold was lost and could not be renewed.
+# The hold is checked every 10 s and renewed if needed (see KeepHeld).
 # -TestSeconds n makes every timer last n seconds (for testing expiry).
 # Lint: the functions below are internal to the tray, so -WhatIf support would add nothing.
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Scope = 'Function', Target = '*')]
@@ -18,6 +20,24 @@ public const uint ES_CONTINUOUS      = 0x80000000u;
 public const uint ES_SYSTEM_REQUIRED = 0x00000001u;
 [DllImport("kernel32.dll", SetLastError = true)]
 public static extern uint SetThreadExecutionState(uint esFlags);
+[DllImport("powrprof.dll")]
+static extern uint CallNtPowerInformation(int level, System.IntPtr inBuf, uint inLen, out uint state, uint outLen);
+// True if Windows has a system-required request from any program (16 = SystemExecutionState).
+public static bool IsHeld() {
+    uint state;
+    return CallNtPowerInformation(16, System.IntPtr.Zero, 0, out state, 4) == 0 && (state & ES_SYSTEM_REQUIRED) != 0;
+}
+// Windows can cancel a request (after a while on battery, or on lid close) without
+// telling us, and does not give it back when plugged in again. So replace a lost one.
+// This does not get past the battery limit: tested, it still sleeps after about 8 min.
+// Clear first, so that it counts as a new request. Call on the holding thread.
+public static bool KeepHeld() {
+    if (!IsHeld()) {
+        SetThreadExecutionState(ES_CONTINUOUS);
+        SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+    }
+    return IsHeld();
+}
 '@
 $P = [KeepAwake.Power]
 
@@ -31,19 +51,35 @@ function New-DotIcon([System.Drawing.Color]$color) {
     [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
 }
 $iconOn  = New-DotIcon ([System.Drawing.Color]::FromArgb(46, 160, 67))   # green
+$iconLost = New-DotIcon ([System.Drawing.Color]::FromArgb(230, 140, 0)) # orange
 $iconOff = New-DotIcon ([System.Drawing.Color]::FromArgb(128, 128, 128)) # grey
 
 $tray  = New-Object System.Windows.Forms.NotifyIcon
 $menu  = New-Object System.Windows.Forms.ContextMenuStrip
 $timer = New-Object System.Windows.Forms.Timer
+$watch = New-Object System.Windows.Forms.Timer
+$watch.Interval = 10000
+$script:onText = ''
 
 function Set-Off {
     $timer.Stop()
+    $watch.Stop()
     [void]$P::SetThreadExecutionState($P::ES_CONTINUOUS)
     $tray.Icon = $iconOff
     $tray.Text = 'KeepAwake: off'
     foreach ($i in $menu.Items) { if ($i -is [System.Windows.Forms.ToolStripMenuItem]) { $i.Checked = $false } }
     $itemOff.Checked = $true
+}
+
+# Renew the hold if needed, and show whether Windows really has it.
+function Update-Hold {
+    if ($P::KeepHeld()) {
+        $tray.Icon = $iconOn
+        $tray.Text = $script:onText
+    } else {
+        $tray.Icon = $iconLost
+        $tray.Text = 'KeepAwake: hold lost, retrying'
+    }
 }
 
 function Set-On($item, [int]$hours) {
@@ -57,11 +93,13 @@ function Set-On($item, [int]$hours) {
         $seconds = if ($TestSeconds -gt 0) { $TestSeconds } else { $hours * 3600 }
         $timer.Interval = $seconds * 1000
         $timer.Start()
-        $tray.Text = 'KeepAwake: on until ' + (Get-Date).AddSeconds($seconds).ToString('HH:mm')
+        $script:onText = 'KeepAwake: on until ' + (Get-Date).AddSeconds($seconds).ToString('HH:mm')
     } else {
-        $tray.Text = 'KeepAwake: on until turned off'
+        $script:onText = 'KeepAwake: on until turned off'
     }
     $tray.Icon = $iconOn
+    $tray.Text = $script:onText
+    $watch.Start()
     foreach ($i in $menu.Items) { if ($i -is [System.Windows.Forms.ToolStripMenuItem]) { $i.Checked = $false } }
     $item.Checked = $true
 }
@@ -86,6 +124,8 @@ $timer.add_Tick({
     $tray.ShowBalloonTip(5000, 'KeepAwake', 'Timer ended. Normal sleep settings apply again.', 'Info')
 })
 
+$watch.add_Tick({ Update-Hold })
+
 $tray.ContextMenuStrip = $menu
 $tray.Visible = $true
 Set-Off
@@ -95,6 +135,7 @@ try {
 } finally {
     [void]$P::SetThreadExecutionState($P::ES_CONTINUOUS)
     $timer.Dispose()
+    $watch.Dispose()
     $tray.Visible = $false
     $tray.Dispose()
     $mutex.ReleaseMutex()

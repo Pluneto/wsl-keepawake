@@ -45,7 +45,7 @@ awake                        # hold until Ctrl+C
 ```
 
 From Windows: Start Menu → **KeepAwake**, then right-click the tray dot
-(grey = off, green = holding): Keep awake until turned off / for 1 hour /
+(grey = off, green = holding, orange = hold lost): Keep awake until turned off / for 1 hour /
 2 hours / 4 hours / Off / Exit. A notification appears when a timer ends.
 Windows 11 may hide the dot behind the **^** arrow in the taskbar; drag it onto
 the taskbar to keep it in view.
@@ -68,7 +68,8 @@ is KeepAwake's. Then delete the clone.
 - **On battery, Windows ends the hold after a few minutes.** On Modern Standby
   PCs Windows cancels keep-awake requests on battery 5 minutes after the sleep
   timeout. Plugged in, it holds indefinitely. Keep the PC plugged in for long
-  runs.
+  runs. KeepAwake checks its hold every 10 seconds and renews a lost one, but
+  that does not get past this limit.
 - **It never keeps the screen on**, and the screen still locks.
 - **The tray can be blocked by Group Policy.** The Start Menu shortcut runs
   the tray with `-ExecutionPolicy Bypass`, which works on PCs where scripts are
